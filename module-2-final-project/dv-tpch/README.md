@@ -1,41 +1,67 @@
-# Data Vault для TPC-H в Trino + PostgreSQL (Docker)
+# Data Vault в Trino: DDS-слой на TPC-H
 
-Итоговое ДЗ, модуль 2: слой DDS по методологии Data Vault. Источник — каталог `tpch`, схема `tiny` в Trino; хранилище — PostgreSQL, куда Trino обращается через коннектор `postgresql`. Загрузка выполняется SQL-скриптами через Trino, есть вариант загрузки за выбранный день.
+Итоговое задание модуля 2 «Системы хранения данных». Автор: Орешко Владислав.
+
+DDS-слой по методологии Data Vault 2.0, построенный в Trino поверх PostgreSQL. Источник данных: `tpch.tiny` (TPC-H). Все скрипты выполнены в Docker (Trino + PostgreSQL) через DBeaver и psql, результаты приведены ниже.
 
 ## Быстрый старт
-1. Установите Docker (Docker Desktop или WSL).
-2. Выполните:
-   ```bash
-   make all                      # поднимет контейнеры, создаст dds, скопирует tpch.tiny в stg, загрузит данные, прогонит проверки
-   make daily DAY=1992-01-02     # загрузка заказов за день
-   make checks                   # проверки качества
-   ```
-   Или вручную: `docker compose up -d`, затем `./scripts/run_all.sh` и `./scripts/run_daily.sh 1992-01-02`.
-3. Подключение DBeaver к Trino: хост `localhost`, порт `8080`, пользователь `guest`, пароль пустой, драйвер Trino. Каталог PostgreSQL в Trino называется `postgresql`.
-4. Прямое подключение к PostgreSQL: `localhost:5432`, база `tpch`, пользователь `postgres`, пароль `password` (из `docker-compose.yml`).
-5. Остановить с сохранением данных: `make stop`. `make down` удаляет контейнеры, данные PostgreSQL пропадут.
+
+```bash
+make all                        # DDL + копия tpch.tiny в stg + полная загрузка + проверки
+make daily DAY=1992-01-02       # загрузка за один день
+make checks                     # проверки качества
+make constraints                # необязательно: PK/FK в PostgreSQL
+```
+
+Makefile и `scripts/` запускают из командной строки те же SQL-файлы, которые выполнялись в DBeaver. Порядок запуска вручную: `01` → `02` → `03` → `05`, затем при необходимости `04` и `06`.
+
+Для запуска в DBeaver: подключение `Trino@localhost` (localhost:8080, пользователь `guest`, без пароля), файл открыть через Ctrl+O, привязать подключение через Ctrl+9, выполнить скрипт через Alt+X. Для `04_load_daily.sql` первой строкой задаётся день: `@set load_date = 1992-01-02`.
 
 ## Структура
+
 | Путь | Назначение |
 |---|---|
-| `docker-compose.yml`, `postgres/`, `trino/` | окружение из материалов курса: Trino + PostgreSQL, каталоги `tpch` и `postgresql` |
-| `sql/01_ddl_vault.sql` | схема `dds`, DDL 7 хабов, 7 линков, 8 сателлитов |
-| `sql/02_staging.sql` | перегрузка `tpch.tiny` в PostgreSQL (схема `stg`), типы по спецификации TPC-H |
-| `sql/03_load_full.sql` | идемпотентная полная загрузка `stg` → `dds` |
+| `docker-compose.yml`, `postgres/`, `trino/` | окружение курса: Trino и PostgreSQL (без изменений) |
+| `sql/01_ddl_vault.sql` | схема `dds` и 22 таблицы: 7 хабов, 7 линков, 8 сателлитов |
+| `sql/02_staging.sql` | схема `stg`: копия `tpch.tiny` в PostgreSQL |
+| `sql/03_load_full.sql` | полная загрузка `stg` → `dds` |
 | `sql/04_load_daily.sql` | загрузка за день, параметр `${load_date}` |
-| `sql/05_checks.sql` | проверки: счётчики, дубликаты ключей, «осиротевшие» ссылки, суммы |
-| `sql/06_postgres_constraints.sql` | необязательно: PK/FK/UNIQUE в PostgreSQL (`make constraints`) |
-| `dds_all_in_one.sql` | всё в одном файле (для сдачи), собрано из тех же скриптов |
-| `scripts/` | `run_all.sh`, `run_daily.sh` |
-| `docs/model.md` | диаграмма (Mermaid) и обоснование модели |
+| `sql/05_checks.sql` | 6 проверок качества |
+| `sql/06_postgres_constraints.sql` | необязательно: PK/FK/UNIQUE в PostgreSQL |
+| `dds_all_in_one.sql` | все шаги в одном файле |
+| `docs/model.md` | схема модели (Mermaid) и принятые решения |
 
 ## Модель
-7 хабов (region, nation, supplier, part, customer, order, lineitem), 7 линков (по одному на каждую связь из спецификации; `partsupp` — линк part–supplier), 8 сателлитов (с `hashdiff` и историей версий). Подробности и диаграмма — в [docs/model.md](docs/model.md).
 
-## Загрузка за день
-`make daily DAY=1992-01-02` берёт заказы с `orderdate` равной этой дате и все их строки (`lineitem`). Справочники без даты (region, nation, supplier, part, partsupp, customer) догружаются целиком, но в `dds` попадают только новые ключи и изменившиеся версии. Повторный запуск за тот же день ничего не дублирует. В DBeaver параметр задаётся переменной `${load_date}` в `sql/04_load_daily.sql`.
+Слои: `tpch.tiny` → `postgresql.stg` (копия) → `postgresql.dds` (Data Vault).
+
+- **Хабы (7):** region, nation, supplier, part, customer, order, lineitem (бизнес-ключ lineitem составной: `orderkey`, `linenumber`).
+- **Линки (7):** nation–region, supplier–nation, customer–nation, part–supplier, order–customer, order–lineitem, lineitem–part–supplier.
+- **Сателлиты (8):** region, nation, supplier, part, customer, part_supplier (линк-сателлит), order, lineitem.
+- **Ключи:** `md5` от бизнес-ключа в hex (`*_hk`), для сателлитов `hashdiff` от атрибутов.
+- **Технические поля:** `load_dts`, `record_source`.
+
+Подробности и диаграммы: [docs/model.md](docs/model.md).
+
+## Результаты запусков
+
+| Что проверялось | Результат |
+|---|---|
+| Таблиц в `dds` | 22 |
+| Полная загрузка | 310 585 строк (хабы 78 805, линки 144 975, сателлиты 86 805) |
+| Количество в хабах и линках | равно количеству в `stg` (например, hub_order 15 000, hub_lineitem 60 175) |
+| Дубликаты ключей, «осиротевшие» ссылки | нет |
+| Суммы `totalprice` и `extendedprice` | в `dds` и `stg` совпадают |
+| Загрузка за 1992-01-02 | 5 заказов, 21 строка |
+| Загрузка за 1992-01-03 | 8 заказов, 27 строк (всего 13 и 48) |
+| Повторный запуск того же дня или полной загрузки | 0 новых строк |
+| Дозагрузка полной после дневных | 285 469 строк, суммарно снова 310 585 |
+| Изменение `acctbal` клиента в источнике | новая версия в `sat_customer` (1501 строка), `hub_customer` остался 1500 |
+| Ограничения в PostgreSQL | 22 PK, 23 FK, 7 UNIQUE |
 
 ## Ограничения
-- Trino не умеет создавать PRIMARY KEY/FOREIGN KEY для PostgreSQL-коннектора: целостность обеспечивают хеш-ключи и `NOT EXISTS`; физические ограничения можно добавить в самом PostgreSQL (`sql/06_postgres_constraints.sql`).
-- Хабы наполняются из «своих» таблиц-справочников; для `tpch.tiny` этого достаточно, так как данные ссылочно целостны.
-- Проверка скриптов: синтаксис разобран под диалект Trino; логика загрузки (счётчики, идемпотентность, версионность сателлитов, загрузка за день, PK/FK) прогнана на PostgreSQL 16 с синтетическими данными в формате `tpch.tiny`.
+
+- Trino не создаёт PRIMARY/FOREIGN KEY для коннектора PostgreSQL, поэтому ключи в DDL Trino не объявлены; необязательные ограничения добавляются отдельно скриптом `06` через psql.
+- «День» в загрузке за день означает заказы с `orderdate`, равной параметру, и все их строки `lineitem`. Справочники без даты (region, nation, supplier, part, partsupp, customer) догружаются целиком: добавляются только новые ключи и изменившиеся версии.
+- `tpch.tiny` хранит денежные поля как `double`; в `stg` они приводятся к `DECIMAL(15,2)`.
+- Параллельный запуск нескольких загрузок одновременно не проверялся.
